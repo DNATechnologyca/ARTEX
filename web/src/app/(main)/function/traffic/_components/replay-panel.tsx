@@ -4,17 +4,19 @@ import * as React from "react";
 
 import { Loader2Icon, PlusIcon, SendIcon, XIcon } from "lucide-react";
 
-import { HttpCodeBlock, statusTone } from "@/components/http-code-block";
+import { HttpCodeBlock } from "@/components/http-code-block";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { parseRawRequest, splitReplayHeaders } from "@/lib/replay";
+import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange, TrafficReplayHeader, TrafficReplayResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { t } from "@/i18n";
 
 type HeaderRow = TrafficReplayHeader & { key: number };
 
@@ -23,6 +25,7 @@ type ReplayForm = {
   url: string;
   rows: HeaderRow[];
   body: string;
+  applyRules: boolean;
   // Headers of the recorded request that the server would not send.
   dropped: string[];
   binary: boolean;
@@ -40,6 +43,7 @@ function initialForm(exchange: TrafficExchange, raw: string): ReplayForm {
     url: exchange.url,
     rows: toRows(sent),
     body: parsed.binary ? "" : parsed.body,
+    applyRules: false,
     dropped: notSent.filter((n) => n.toLowerCase() !== "host"),
     binary: parsed.binary,
     bodyPreviewOnly: parsed.bodyPreviewOnly,
@@ -83,6 +87,7 @@ export function ReplayPanel({
   // Answers for an older exchange are dropped.
   const generation = React.useRef(0);
   const methodListId = React.useId();
+  const applyRulesId = React.useId();
 
   React.useEffect(() => {
     generation.current++;
@@ -111,6 +116,7 @@ export function ReplayPanel({
         headers: splitReplayHeaders(form.rows).sent,
         body: form.body,
         body_base64: false,
+        apply_rules: form.applyRules,
       })
       .then((r) => {
         if (gen !== generation.current) return;
@@ -230,10 +236,20 @@ export function ReplayPanel({
         )}
       </div>
 
-      <Button onClick={send} disabled={!canSend}>
-        {sending ? <Loader2Icon className="animate-spin" /> : <SendIcon />}
-        {t("Send")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-4">
+        <Button onClick={send} disabled={!canSend}>
+          {sending ? <Loader2Icon className="animate-spin" /> : <SendIcon />}
+          {t("Send")}
+        </Button>
+        <label htmlFor={applyRulesId} className="flex cursor-pointer items-center gap-2 text-xs select-none">
+          <Checkbox
+            id={applyRulesId}
+            checked={form.applyRules}
+            onCheckedChange={(checked) => update({ applyRules: checked === true })}
+          />
+          <span>{t("Apply capture rewrite rules")}</span>
+        </label>
+      </div>
 
       {error && (
         <div className="space-y-1 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs">
@@ -245,7 +261,7 @@ export function ReplayPanel({
       {result && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant="secondary" className={cn("font-mono tabular-nums", statusTone(result.status))}>
+            <Badge variant="secondary" className={cn("font-mono tabular-nums", httpStatusTone(result.status))}>
               {result.status}
             </Badge>
             <span className="text-muted-foreground tabular-nums">{result.duration_ms} ms</span>

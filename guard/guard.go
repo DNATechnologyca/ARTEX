@@ -82,6 +82,7 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
+	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
@@ -160,13 +161,19 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 	}
 	scope, gated := g.gateScope(ctx)
 	rules := !g.targetOnly && g.interceptor != nil && g.interceptor.IsToolEnabled(ev.ToolName)
-	if !rules && !gated {
+	// Persistence tools (custom tools, MCP servers, skills) always meet their built-in
+	// approval, in the target-only guard too; see intercept.MatchPersistence.
+	persist := g.interceptor != nil && intercept.IsPersistenceTool(ev.ToolName)
+	if !rules && !gated && !persist {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 	var dec intercept.Decision
-	if rules {
-		var matched bool
+	matched := false
+	if persist {
+		dec, matched = g.interceptor.MatchPersistence(ev.ToolName, ev.Input)
+	}
+	if !matched && rules {
 		dec, matched = g.interceptor.Match(ev.ToolName, ev.Input)
 		if !matched {
 			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
@@ -215,6 +222,9 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
+	}
+	if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+		return g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
 	}
 	return hook.Result{}
 }
@@ -314,7 +324,11 @@ var reBlocked = regexp.MustCompile(`(?i)\b(403|forbidden|waf|blocked|rate.?limit
 // postToolUse is the Observer failure-attribution hook (G5): it classifies tool
 // results into blocked / error / ok so the planner can change strategy instead
 // of giving up at a WAF.
-func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
+func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
+	intercept.TouchStatefulHeartbeat(ctx)
+	if !ev.IsError {
+		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
+	}
 	if ev.ToolName != "Bash" {
 		return hook.Result{}
 	}
